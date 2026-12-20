@@ -15,7 +15,7 @@
 .placeholder strong{color:white;font-size:16px;font-weight:600}
 .placeholder span{font-size:12px;max-width:200px;line-height:1.6}
 .overlay{position:absolute;left:10%;width:80%;bottom:12%;text-align:center;pointer-events:none;line-height:1.2}
-.overlay-text{display:inline-block;max-width:100%;font-size:28px;color:white;font-weight:900;white-space:pre-wrap;overflow-wrap:anywhere}
+.overlay-text{display:inline-block;max-width:100%;color:white;font-weight:900;white-space:pre-wrap;overflow-wrap:anywhere}
 .playrow{display:flex;align-items:center;gap:12px;padding:14px 4px 10px}
 .playrow input{flex:1;min-width:40px}
 .time{font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--muted)}
