@@ -195,7 +195,7 @@ at something that no longer exists.
 
 ## Status
 
-In progress. Written 14 October 2026 after the owner chose the Desktop Preview over the
+Parked. Written 14 October 2026 after the owner chose the Desktop Preview over the
 rail-layout mockup, confirmed word colors must appear in the export, and asked for the work to
 be built and checked one small step at a time.
 

@@ -5,7 +5,7 @@ tool: claude
 # Json Handler — setup
 
 Everything needed to build this agent in NebulaOne. Step 3 of
-`blueprints/active/feature-nebulaone-agents.md`.
+`blueprints/parked/feature-nebulaone-agents.md`.
 
 ## Configuration
 

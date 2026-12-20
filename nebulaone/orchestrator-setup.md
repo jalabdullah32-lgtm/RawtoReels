@@ -5,7 +5,7 @@ tool: claude
 # Orchestrator — setup
 
 Everything needed to build this agent in NebulaOne. Step 5 of
-`blueprints/active/feature-nebulaone-agents.md`.
+`blueprints/parked/feature-nebulaone-agents.md`.
 
 This is the front door. It is the only agent with chat starters and the only one a user
 is expected to open directly.

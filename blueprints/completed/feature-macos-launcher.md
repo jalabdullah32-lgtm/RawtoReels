@@ -51,7 +51,7 @@ A Mac user can follow the README, double-click the launcher, and reach Caption S
 
 ## Status
 
-Implementation complete on 15 October 2026. Mac execution still needs a real MacBook for end-to-end verification.
+Complete. Implementation finished on 15 October 2026; the owner subsequently confirmed completion.
 
 ---
 _Authored with Codex._

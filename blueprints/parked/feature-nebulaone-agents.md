@@ -170,7 +170,7 @@ Run the Video Planner on a real rough idea and confirm it keeps the thread acros
 
 ## Status
 
-**In progress.** Steps 1 to 3 are done: the schema is documented, the shared skill is written, and the Json Handler is built and passing all six of its test cases with output that loads in Caption Studio.
+**Parked.** Steps 1 to 3 are done: the schema is documented, the shared skill is written, and the Json Handler is built and passing all six of its test cases with output that loads in Caption Studio.
 
 **All three agents now exist in NebulaOne and the hand-off works.** That last point was the real risk in this design: if hand-offs had failed, the Orchestrator would have had no reason to exist and each specialist would have needed its own front door. It did not fail.
 

@@ -2,7 +2,7 @@
 
 > **Superseded on 14 October 2026.** The build follows `Raw_to_Reels_Desktop_Preview.html`,
 > not the rail layout — idea `17`. The plan is
-> `blueprints/active/improvement-caption-studio-ui-port.md`. Everything below was written
+> `blueprints/parked/improvement-caption-studio-ui-port.md`. Everything below was written
 > against the rail-layout direction and is kept as a record of how that decision was reached.
 > Its design rules, the Cloud Blue palette, and the 34-ID constraint still read true; its
 > "next action" and sign-off do not.
