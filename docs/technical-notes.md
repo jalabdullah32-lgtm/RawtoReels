@@ -95,6 +95,22 @@ Every time is a number, finite, and `>= 0`, in seconds from the start of the sou
 All options for a request ship in one file. The schema already allows this, so a
 request for three cuts produces three entries in `options`, not three files.
 
+### Caption Studio saved projects
+
+Caption Studio accepts the original reel schema v1.0 and older Studio projects
+saved as v1.1. Saving a project now writes schema v1.2 and adds `caption_studio`
+metadata without changing the reel option and clip structure expected from the
+AI editor.
+
+The metadata contains `style`, speech word colors in `options`, speech positions
+in `positions`, and `supplemental` captions. Speech positions are either `null`
+(follow the global Height from bottom setting) or `{x, y}`, where `x` is the
+caption box center and `y` is its bottom edge, both as percentages of the video
+frame. Supplemental captions have stable IDs, text, word colors, a position,
+start and end times, and an `entire` flag. They are stored separately for the
+full source and each reel option. Their times use the selected reel's elapsed
+playback clock, so a caption can continue across a cut between source clips.
+
 ## Current Limitations
 
 - SRT output has been removed. Legacy JSON is still accepted by `app.fromLegacy`

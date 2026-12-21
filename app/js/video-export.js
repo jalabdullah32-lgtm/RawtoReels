@@ -32,6 +32,23 @@ function captionLines(context, cue, style, maxWidth) {
         runs.push({ text: style.uppercase ? source.toLocaleUpperCase() : source, color: mark?.color || style.color });
       }
       const word = { runs, width: runs.reduce((sum, run) => sum + context.measureText(run.text).width, 0) };
+      if (word.width > maxWidth) {
+        if (line.words.length) { lines.push(line); line = { words: [], width: 0 }; }
+        let part = { runs: [], width: 0 };
+        for (const run of runs) {
+          for (const character of run.text) {
+            const last = part.runs.at(-1);
+            const candidate = last?.color === run.color ? last.text + character : character;
+            const nextWidth = part.width - (last?.color === run.color ? context.measureText(last.text).width : 0) + context.measureText(candidate).width;
+            if (part.runs.length && nextWidth > maxWidth) { lines.push({ words: [part], width: part.width }); part = { runs: [], width: 0 }; }
+            const tail = part.runs.at(-1);
+            if (tail?.color === run.color) { part.width -= context.measureText(tail.text).width; tail.text += character; part.width += context.measureText(tail.text).width; }
+            else { part.runs.push({ text: character, color: run.color }); part.width += context.measureText(character).width; }
+          }
+        }
+        if (part.runs.length) line = { words: [part], width: part.width };
+        continue;
+      }
       const spaceWidth = line.words.length ? context.measureText(' ').width : 0;
       if (line.words.length && line.width + spaceWidth + word.width > maxWidth) {
         lines.push(line);
@@ -64,15 +81,27 @@ function drawCaptionLine(context, line, centerX, y, outline) {
   drawRuns(false);
 }
 
-function drawFrame(context, canvas, media, cue) {
-  const width = canvas.width; const height = canvas.height; context.fillStyle = '#201f1b'; context.fillRect(0, 0, width, height);
-  if (media.readyState >= 2 && media.videoWidth && media.videoHeight) { const scale = Math.min(width / media.videoWidth, height / media.videoHeight); const drawWidth = media.videoWidth * scale; const drawHeight = media.videoHeight * scale; context.drawImage(media, (width - drawWidth) / 2, (height - drawHeight) / 2, drawWidth, drawHeight); }
-  if (!cue || !cue.text.trim()) return;
+function drawCaption(context, canvas, cue) {
+  if (!cue.text.trim()) return;
+  const width = canvas.width; const height = canvas.height;
   const style = app.captionStyle; const ratio = width / 360; const font = style.size * ratio; const lineHeight = font * 1.2;
   context.save(); context.font = `900 ${font}px ${app.fontFamily()}`; context.textAlign = 'left'; context.textBaseline = 'middle'; context.lineJoin = 'round';
-  const maxTextWidth = width * .80; const lines = captionLines(context, cue, style, maxTextWidth); const padX = 9 * ratio; const padY = 5 * ratio; const boxHeight = lines.length * lineHeight + padY * 2; const top = height * (1 - style.position / 100) - boxHeight; const boxWidth = Math.min(width * .86, Math.max(...lines.map((line) => line.width)) + padX * 2);
-  if (style.bg > 0) { context.fillStyle = app.rgba(style.bgColor, style.bg / 100); const boxX = (width - boxWidth) / 2; const radius = 7 * ratio; context.beginPath(); context.roundRect ? context.roundRect(boxX, top, boxWidth, boxHeight, radius) : context.rect(boxX, top, boxWidth, boxHeight); context.fill(); }
-  context.strokeStyle = style.outlineColor; context.lineWidth = style.outline * ratio * 2; lines.forEach((line, index) => { const y = top + padY + (index + .5) * lineHeight; drawCaptionLine(context, line, width / 2, y, style.outline > 0); }); context.restore();
+  const padX = style.bg > 0 ? 9 * ratio : 0; const padY = style.bg > 0 ? 5 * ratio : 0;
+  const maxTextWidth = width * .80 - padX * 2; const lines = captionLines(context, cue, style, maxTextWidth);
+  if (!lines.length) { context.restore(); return; }
+  const boxHeight = lines.length * lineHeight + padY * 2;
+  const boxWidth = Math.min(width * .80, Math.max(...lines.map((line) => line.width)) + padX * 2);
+  const position = app.captionPosition(cue);
+  const centerX = Math.max(boxWidth / 2, Math.min(width - boxWidth / 2, width * position.x / 100));
+  const bottom = Math.max(0, Math.min(height - boxHeight, height * position.y / 100));
+  const top = height - bottom - boxHeight;
+  if (style.bg > 0) { context.fillStyle = app.rgba(style.bgColor, style.bg / 100); const boxX = centerX - boxWidth / 2; const radius = 7 * ratio; context.beginPath(); context.roundRect ? context.roundRect(boxX, top, boxWidth, boxHeight, radius) : context.rect(boxX, top, boxWidth, boxHeight); context.fill(); }
+  context.strokeStyle = style.outlineColor; context.lineWidth = style.outline * ratio * 2; lines.forEach((line, index) => { const y = top + padY + (index + .5) * lineHeight; drawCaptionLine(context, line, centerX, y, style.outline > 0); }); context.restore();
+}
+function drawFrame(context, canvas, media, cues) {
+  const width = canvas.width; const height = canvas.height; context.fillStyle = '#201f1b'; context.fillRect(0, 0, width, height);
+  if (media.readyState >= 2 && media.videoWidth && media.videoHeight) { const scale = Math.min(width / media.videoWidth, height / media.videoHeight); const drawWidth = media.videoWidth * scale; const drawHeight = media.videoHeight * scale; context.drawImage(media, (width - drawWidth) / 2, (height - drawHeight) / 2, drawWidth, drawHeight); }
+  cues.forEach((cue) => drawCaption(context, canvas, cue));
 }
 function exportInputs() {
   if (!state.videoURL || state.exporting) return null;
@@ -175,13 +204,13 @@ async function startExport() {
     for (let index = 0; index < inputs.clips.length; index += 1) {
       const clip = inputs.clips[index];
       await seekTo(worker, clip.start);
-      drawFrame(context, canvas, worker, clip.captions.find((cue) => clip.start >= cue.start && clip.start < cue.end));
+      drawFrame(context, canvas, worker, app.captionsAt(clip.start, completedDuration));
       if (index === 0) recorder.start(250); else recorder.resume();
       await worker.play();
       await new Promise((resolve, reject) => {
         const render = () => {
           try {
-            drawFrame(context, canvas, worker, clip.captions.find((cue) => worker.currentTime >= cue.start && worker.currentTime < cue.end));
+            drawFrame(context, canvas, worker, app.captionsAt(worker.currentTime, completedDuration + Math.max(0, worker.currentTime - clip.start)));
             updateExportProgress(completedDuration + Math.max(0, Math.min(worker.currentTime - clip.start, clip.end - clip.start)), inputs.duration, startedAt);
             if (worker.currentTime >= clip.end - .015 || worker.ended) { worker.pause(); cancelAnimationFrame(frameId); resolve(); }
             else frameId = requestAnimationFrame(render);

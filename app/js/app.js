@@ -4,14 +4,30 @@ var app = window.RawToReels;
 var state = app.state;
 
 app.$('prev-cue').addEventListener('click', () => {
-  const cues = app.visibleCues();
-  const current = cues.findIndex((cue) => cue === app.activeCue(state.sourceTime));
-  const upcoming = current < 0 ? cues.findIndex((cue) => cue.start > state.sourceTime) : current;
+  const cues = app.visibleCaptions();
+  const current = state.activeCueIndex;
+  const upcoming = current < 0 ? cues.findIndex((cue) => app.captionStart(cue) > app.elapsedAt(state.sourceTime)) : current;
   app.jumpToCue(Math.max(0, upcoming - 1));
 });
 app.$('next-cue').addEventListener('click', () => {
-  const cues = app.visibleCues(); const current = cues.findIndex((cue) => cue === app.activeCue(state.sourceTime)); const upcoming = cues.findIndex((cue) => cue.start > state.sourceTime + .025);
+  const cues = app.visibleCaptions(); const current = state.activeCueIndex; const upcoming = cues.findIndex((cue) => app.captionStart(cue) > app.elapsedAt(state.sourceTime) + .025);
   app.jumpToCue(upcoming >= 0 ? upcoming : Math.min(cues.length - 1, current + 1));
+});
+app.$('apply-all-position').addEventListener('change', (event) => { if (state.applyPositionAll !== event.target.checked) { app.saveHistory(); state.applyPositionAll = event.target.checked; } });
+app.$('add-caption').addEventListener('click', () => {
+  const duration = app.reelDuration();
+  if (duration <= 0) return;
+  const playhead = Math.min(Math.max(0, app.elapsedAt(state.sourceTime)), duration);
+  const start = playhead < duration ? playhead : Math.max(0, duration - 4);
+  const cue = { id: `cap-${crypto.randomUUID()}`, text: 'New caption', start, end: Math.min(duration, start + 4), entire: false, marks: [], supplemental: true };
+  cue.position = app.defaultCaptionPosition(cue);
+  app.saveHistory(); app.currentSupplemental().push(cue);
+  state.activeCueIndex = app.visibleCaptions().indexOf(cue);
+  app.renderEditor(); app.jumpToCue(state.activeCueIndex);
+  const box = elements.editor.querySelector(`.cue[data-index="${state.activeCueIndex}"] .text-box`);
+  box?.focus({ preventScroll: true });
+  if (box) { app.restoreSelection(box, 0, cue.text.length); state.selection = { index: state.activeCueIndex, start: 0, end: cue.text.length, backward: false }; }
+  app.setStatus('Supplemental caption added.');
 });
 app.$('undo').addEventListener('click', app.undo);
 document.addEventListener('keydown', (event) => {
@@ -50,9 +66,8 @@ app.$('download-json').addEventListener('click', () => {
     const cues = app.allCues();
     payload = { segments: cues.map((cue) => [[cue.text, cue.start, cue.end]]), groups: cues.map((_, index) => [[[index, 0, 0]]]) };
   }
-  const cueGroups = state.model.kind === 'reels' ? state.model.options.map((option) => option.clips.flatMap((clip) => clip.captions)) : [state.model.cues];
-  payload.schema_version = '1.1';
-  payload.caption_studio = { style: { ...app.captionStyle }, options: Object.fromEntries(cueGroups.map((cues, index) => [index, cues.map((cue) => (cue.marks || []).map((mark) => ({ ...mark }))) ])) };
+  payload.schema_version = '1.2';
+  payload.caption_studio = app.serializeCaptionStudio();
   const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })); const link = document.createElement('a'); link.href = url; link.download = 'edited_captions.json'; link.click(); app.setStatus('Caption project saved.'); setTimeout(() => URL.revokeObjectURL(url), 60000);
 });
 app.$('video-file').addEventListener('change', (event) => { app.loadVideo(event.target.files[0]); event.target.value = ''; });

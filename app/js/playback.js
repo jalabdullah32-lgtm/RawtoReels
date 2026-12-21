@@ -11,13 +11,14 @@ app.paint = () => {
   app.$('time').textContent = `${app.formatClock(Number(elements.scrub.value))} / ${app.formatClock(total)}`;
   app.$('duration-label').textContent = total ? `${Math.round(total)} seconds · 9:16` : '9:16';
   const cue = app.activeCue(state.sourceTime);
-  app.renderColoredText(app.$('caption-text'), cue);
-  const index = app.visibleCues().indexOf(cue);
-  if (index >= 0 && index !== state.lastActiveIndex) {
-    app.setActiveCue(index);
-    if (state.playing && !elements.editor.contains(document.activeElement)) elements.editor.querySelector(`.cue[data-index="${index}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  const index = app.visibleCaptions().indexOf(cue);
+  if (index !== state.lastActiveIndex) {
+    elements.editor.querySelectorAll('.cue.playing').forEach((row) => row.classList.remove('playing'));
+    if (index >= 0) elements.editor.querySelector(`.cue[data-index="${index}"]`)?.classList.add('playing');
+    if (index >= 0 && state.playing && !elements.editor.contains(document.activeElement)) elements.editor.querySelector(`.cue[data-index="${index}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     state.lastActiveIndex = index;
   }
+  app.renderPreview?.();
 };
 app.stop = () => { state.playing = false; cancelAnimationFrame(state.raf); elements.video.pause(); app.$('play').textContent = '▶'; app.$('play').setAttribute('aria-label', 'Play'); };
 app.update = () => { app.stop(); state.sourceTime = app.sourceAt(0); if (state.videoURL && Number.isFinite(elements.video.duration)) elements.video.currentTime = Math.min(state.sourceTime, elements.video.duration); app.paint(); app.renderOptions(); app.renderSequence(); app.renderEditor(); };
@@ -28,7 +29,7 @@ function tick() {
     const clips = app.activeClips(); const current = clips.find((clip) => state.sourceTime >= clip.start - .03 && state.sourceTime < clip.end - .02);
     if (!current) { const next = clips.find((clip) => clip.start >= state.sourceTime - .05); if (next) { state.sourceTime = next.start; if (state.videoURL) elements.video.currentTime = next.start; } else { state.sourceTime = clips.at(-1).end; app.stop(); app.paint(); return; } }
   }
-  if (state.replayEnd !== null && state.sourceTime >= state.replayEnd - .015) { state.replayEnd = null; app.stop(); app.paint(); return; }
+  if (state.replayEnd !== null && app.elapsedAt(state.sourceTime) >= state.replayEnd - .015) { state.replayEnd = null; app.stop(); app.paint(); return; }
   if (state.sourceTime >= app.duration()) { app.stop(); app.paint(); return; }
   app.paint(); state.raf = requestAnimationFrame(tick);
 }

@@ -14,7 +14,7 @@
 <div class="panels">
 
 <section class="preview-panel" aria-label="Video preview">
-<div class="stage-wrap"><div class="frame" id="stage"><video id="video" playsinline preload="auto"></video><div class="placeholder"><span class="glyph" aria-hidden="true">▷</span><strong>Your preview starts here</strong><span>Load a video from the Media tab to see your captions in motion.</span></div><div class="overlay" id="overlay" aria-live="off"><span class="overlay-text" id="caption-text"></span></div></div></div>
+<div class="stage-wrap"><div class="frame" id="stage"><video id="video" playsinline preload="auto"></video><div class="placeholder"><span class="glyph" aria-hidden="true">▷</span><strong>Your preview starts here</strong><span>Load a video from the Media tab to see your captions in motion.</span></div><div class="caption-layers" id="caption-layers" aria-live="off"></div><div class="drag-guide vertical" id="guide-vertical"></div><div class="drag-guide horizontal" id="guide-horizontal"></div></div></div>
 <div class="playrow"><button class="icon" id="play" aria-label="Play preview">▶</button><span class="time" id="time">00:00 / 00:00</span><input type="range" id="scrub" min="0" max="0" step=".01" value="0" aria-label="Video playhead"><button class="icon" id="fullscreen" aria-label="Fullscreen preview">⛶</button><button class="primary" id="export" disabled>↑ Export reel</button></div>
 <p class="note" id="export-hint" hidden></p>
 <div class="sequence-head" id="sequence-head" hidden><span>Cut sequence</span><span id="duration-label">9:16</span></div>
@@ -25,7 +25,8 @@
 <div class="tabs" role="tablist" aria-label="Caption controls"><button role="tab" id="media-tab" aria-selected="false" aria-controls="media-panel" tabindex="-1">Media</button><button role="tab" id="captions-tab" aria-selected="true" aria-controls="captions-panel">Captions</button><button role="tab" id="style-tab" aria-selected="false" aria-controls="style-panel" tabindex="-1">Style</button><button role="tab" id="assistant-tab" aria-selected="false" aria-controls="assistant-panel" tabindex="-1">Assistant</button></div>
 
 <section class="tab-content" id="captions-panel" role="tabpanel" aria-labelledby="captions-tab">
-<div class="panel-head"><h1 id="cue-count">0 captions</h1><div class="head-links"><button class="link" id="undo" aria-label="Undo last caption or style edit" disabled>↶ Undo</button><button class="link" id="reset">Reset text</button></div></div>
+<div class="panel-head"><h1 id="cue-count">0 captions</h1><div class="head-links"><button class="primary" id="add-caption" type="button">+ Add caption</button><button class="link" id="undo" aria-label="Undo last caption or style edit" disabled>↶ Undo</button><button class="link" id="reset">Reset text</button></div></div>
+<label class="check position-all"><input type="checkbox" id="apply-all-position">Apply position to all captions</label>
 <div class="caption-list" id="editor"></div>
 <div class="list-empty" id="list-empty" hidden><strong>No captions yet</strong>Load a transcript or Raw to Reels JSON from the Media tab, or run Transcribe on a video in your library.</div>
 <div class="editor-nav"><div class="nav-pair"><button id="prev-cue" aria-label="Previous caption">← Previous</button><button id="next-cue" aria-label="Next caption">Next →</button></div><button class="primary" id="download-json">↓ Save caption JSON</button></div>
@@ -73,6 +74,7 @@
 <script defer src="js/captions.js"></script>
 <script defer src="js/playback.js"></script>
 <script defer src="js/caption-style.js"></script>
+<script defer src="js/caption-preview.js"></script>
 <script defer src="js/video-export.js"></script>
 <script defer src="js/library.js"></script>
 <script defer src="js/app.js"></script>

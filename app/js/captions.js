@@ -25,12 +25,28 @@ function checkKeys(value, keys, label) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some((key) => !keys.includes(key))) throw Error(`${label} has unexpected fields.`);
 }
 
-function readCaptionStudio(raw, cueGroups) {
-  if (raw.schema_version !== '1.1') {
+app.emptySupplemental = (optionCount) => ({ source: [], options: Array.from({ length: optionCount }, () => []) });
+app.validPosition = (position) => position && typeof position === 'object' && !Array.isArray(position) && Object.keys(position).length === 2 && Number.isFinite(position.x) && position.x >= 0 && position.x <= 100 && Number.isFinite(position.y) && position.y >= 0 && position.y <= 100;
+app.defaultCaptionPosition = (cue) => ({ x: 50, y: cue.supplemental ? Math.min(90, app.captionStyle.position + 18) : app.captionStyle.position });
+app.captionPosition = (cue) => cue.position || app.defaultCaptionPosition(cue);
+app.currentSupplemental = () => state.selected < 0 ? state.model.supplemental.source : state.model.supplemental.options[state.selected];
+app.captionStart = (cue) => cue.supplemental ? (cue.entire ? 0 : cue.start) : app.elapsedAt(cue.start);
+app.captionEnd = (cue) => cue.supplemental ? (cue.entire ? app.reelDuration() : cue.end) : app.elapsedAt(cue.end);
+app.visibleCaptions = () => [...app.visibleCues(), ...app.currentSupplemental()].sort((left, right) => app.captionStart(left) - app.captionStart(right) || Number(Boolean(left.supplemental)) - Number(Boolean(right.supplemental)));
+app.captionsAt = (sourceTime, elapsedTime) => {
+  const clip = app.activeClips().find((item) => sourceTime >= item.start && sourceTime < item.end);
+  if (!clip) return [];
+  const speech = clip.captions.filter((cue) => sourceTime >= cue.start && sourceTime < cue.end);
+  return [...speech, ...app.currentSupplemental().filter((cue) => elapsedTime >= (cue.entire ? 0 : cue.start) && elapsedTime < (cue.entire ? app.reelDuration() : cue.end))];
+};
+
+function readCaptionStudio(raw, cueGroups, optionDurations) {
+  const optionCount = optionDurations.length;
+  if (!['1.1','1.2'].includes(raw.schema_version)) {
     if (raw.caption_studio !== undefined) throw Error('caption_studio metadata requires schema v1.1.');
     return null;
   }
-  checkKeys(raw.caption_studio, ['style','options'], 'Caption Studio metadata');
+  checkKeys(raw.caption_studio, raw.schema_version === '1.2' ? ['style','options','positions','supplemental'] : ['style','options'], 'Caption Studio metadata');
   const saved = raw.caption_studio;
   checkKeys(saved.style, ['font','size','position','color','outlineColor','outline','bgColor','bg','uppercase'], 'Caption style');
   const style = saved.style;
@@ -54,12 +70,48 @@ function readCaptionStudio(raw, cueGroups) {
       });
     });
   });
-  return { ...style };
+  const supplemental = app.emptySupplemental(optionCount);
+  if (raw.schema_version === '1.2') {
+    if (!saved.positions || typeof saved.positions !== 'object' || Array.isArray(saved.positions) || Object.keys(saved.positions).length !== expectedKeys.length || Object.keys(saved.positions).some((key) => !expectedKeys.includes(key))) throw Error('Caption positions do not match this caption file.');
+    cueGroups.forEach((cues, groupIndex) => {
+      const positions = saved.positions[groupIndex];
+      if (!Array.isArray(positions) || positions.length !== cues.length) throw Error(`Caption positions for option ${groupIndex + 1} do not match its captions.`);
+      positions.forEach((position, index) => {
+        if (position === null) return;
+        if (!app.validPosition(position)) throw Error(`Caption ${index + 1} has an invalid position.`);
+        cues[index].position = { x: position.x, y: position.y };
+      });
+    });
+    checkKeys(saved.supplemental, ['source','options'], 'Supplemental captions');
+    if (!Array.isArray(saved.supplemental.source) || !saved.supplemental.options || typeof saved.supplemental.options !== 'object' || Array.isArray(saved.supplemental.options)) throw Error('Supplemental caption groups are invalid.');
+    const optionKeys = Array.from({ length: optionCount }, (_, index) => String(index));
+    if (Object.keys(saved.supplemental.options).length !== optionCount || Object.keys(saved.supplemental.options).some((key) => !optionKeys.includes(key))) throw Error('Supplemental caption options do not match this file.');
+    const seenIds = new Set();
+    const readItems = (items, label, maxDuration = Infinity) => {
+      if (!Array.isArray(items)) throw Error(`${label} must be an array.`);
+      return items.map((item, index) => {
+        checkKeys(item, ['id','text','start','end','entire','marks','position'], `${label} caption ${index + 1}`);
+        if (typeof item.id !== 'string' || !/^cap-[a-z0-9-]+$/i.test(item.id) || seenIds.has(item.id) || typeof item.text !== 'string' || !app.validTime(item.start) || !app.validTime(item.end) || item.start >= item.end || item.end > maxDuration + .005 || typeof item.entire !== 'boolean' || !app.validPosition(item.position) || !Array.isArray(item.marks)) throw Error(`${label} caption ${index + 1} has invalid values.`);
+        seenIds.add(item.id);
+        let priorEnd = 0;
+        const marks = item.marks.map((mark) => {
+          checkKeys(mark, ['start','end','color'], `${label} word color`);
+          if (!Number.isInteger(mark.start) || !Number.isInteger(mark.end) || mark.start < priorEnd || mark.start >= mark.end || mark.end > item.text.length || !/^#[0-9a-f]{6}$/i.test(mark.color)) throw Error(`${label} caption ${index + 1} has an invalid word color range.`);
+          priorEnd = mark.end;
+          return { ...mark };
+        });
+        return { ...item, marks, position: { ...item.position }, supplemental: true };
+      });
+    };
+    supplemental.source = readItems(saved.supplemental.source, 'Full source');
+    supplemental.options = supplemental.options.map((_, index) => readItems(saved.supplemental.options[index], `Option ${index + 1}`, optionDurations[index]));
+  }
+  return { captionStyle: { ...style }, supplemental };
 }
 
 app.fromReels = (raw) => {
   checkKeys(raw, ['schema_version','source','transcript_end_seconds','timestamp_unit','target_duration_seconds','options','caption_studio'], 'Reel JSON');
-  if (!['1.0','1.1'].includes(raw.schema_version) || typeof raw.source !== 'string' || !app.validTime(raw.transcript_end_seconds) || raw.timestamp_unit !== 'seconds_from_source_start') throw Error('Expected Raw to Reels output schema v1.0 or v1.1 with source times in seconds.');
+  if (!['1.0','1.1','1.2'].includes(raw.schema_version) || typeof raw.source !== 'string' || !app.validTime(raw.transcript_end_seconds) || raw.timestamp_unit !== 'seconds_from_source_start') throw Error('Expected Raw to Reels output schema v1.0, v1.1, or v1.2 with source times in seconds.');
   checkKeys(raw.target_duration_seconds, ['min','max'], 'Target duration');
   const target = raw.target_duration_seconds;
   if (!app.validTime(target.min) || !app.validTime(target.max) || target.min > target.max) throw Error('Invalid target duration range.');
@@ -83,11 +135,11 @@ app.fromReels = (raw) => {
     if (Math.abs(option.duration_seconds - Math.round(sum * 100) / 100) > .005) throw Error(`Option ${optionIndex + 1} duration does not match its clips.`);
     return { ...option, clips };
   });
-  const captionStyle = readCaptionStudio(raw, options.map((option) => option.clips.flatMap((clip) => clip.captions)));
-  return { kind: 'reels', raw, cues: [], options, extent: raw.transcript_end_seconds, captionStyle };
+  const studio = readCaptionStudio(raw, options.map((option) => option.clips.flatMap((clip) => clip.captions)), options.map((option) => option.duration_seconds));
+  return { kind: 'reels', raw, cues: [], options, extent: raw.transcript_end_seconds, ...(studio || { supplemental: app.emptySupplemental(options.length) }) };
 };
 app.fromTranscript = (raw) => {
-  if (raw.schema_version !== undefined && raw.schema_version !== '1.1') throw Error('Caption Studio transcript files use schema v1.1.');
+  if (raw.schema_version !== undefined && !['1.1','1.2'].includes(raw.schema_version)) throw Error('Caption Studio transcript files use schema v1.1 or v1.2.');
   if (typeof raw.source !== 'string' || typeof raw.language !== 'string' || !Array.isArray(raw.segments)) throw Error('Transcript needs source, language, and segments.');
   let extent = 0; const cues = [];
   raw.segments.forEach((segment, segmentIndex) => {
@@ -107,11 +159,11 @@ app.fromTranscript = (raw) => {
       flush();
     } else if (segment.text.trim()) cues.push(app.cue(segment.start, segment.end, segment.text, { segment: segmentIndex }));
   });
-  const captionStyle = readCaptionStudio(raw, [cues]);
-  return { kind: 'transcript', raw, cues, options: [], extent, captionStyle };
+  const studio = readCaptionStudio(raw, [cues], []);
+  return { kind: 'transcript', raw, cues, options: [], extent, ...(studio || { supplemental: app.emptySupplemental(0) }) };
 };
 app.fromLegacy = (raw) => {
-  if (raw.schema_version !== undefined && raw.schema_version !== '1.1') throw Error('Caption Studio legacy files use schema v1.1.');
+  if (raw.schema_version !== undefined && !['1.1','1.2'].includes(raw.schema_version)) throw Error('Caption Studio legacy files use schema v1.1 or v1.2.');
   if (!Array.isArray(raw.segments) || !Array.isArray(raw.groups)) throw Error('Legacy JSON needs segments and groups.');
   let extent = 0;
   raw.segments.forEach((row, index) => { if (!Array.isArray(row)) throw Error(`Invalid segment ${index + 1}.`); row.forEach((word) => { if (!Array.isArray(word) || typeof word[0] !== 'string' || !app.validTime(word[1]) || !app.validTime(word[2]) || word[2] < word[1]) throw Error('Invalid legacy word.'); extent = Math.max(extent, word[2]); }); });
@@ -120,8 +172,8 @@ app.fromLegacy = (raw) => {
     const words = lines.flatMap((line) => { if (!Array.isArray(line)) throw Error('Invalid legacy caption line.'); return line.flatMap((reference) => { if (!Array.isArray(reference) || reference.length !== 3 || !reference.every(Number.isInteger) || !raw.segments[reference[0]] || reference[1] < 0 || reference[2] < reference[1] || reference[2] >= raw.segments[reference[0]].length) throw Error('Legacy group references an unknown word.'); return raw.segments[reference[0]].slice(reference[1], reference[2] + 1); }); });
     if (!words.length) throw Error('Empty legacy group.'); return app.cue(words[0][1], words.at(-1)[2], words.map((word) => word[0].trim()).join(' '));
   });
-  const captionStyle = readCaptionStudio(raw, [cues]);
-  return { kind: 'legacy', raw, cues, options: [], extent, captionStyle };
+  const studio = readCaptionStudio(raw, [cues], []);
+  return { kind: 'legacy', raw, cues, options: [], extent, ...(studio || { supplemental: app.emptySupplemental(0) }) };
 };
 app.setStatus = (text, error = false) => { elements.status.textContent = text; elements.status.classList.toggle('error', error); };
 app.duration = () => state.videoURL && Number.isFinite(elements.video.duration) ? elements.video.duration : (state.model?.extent || 0);
@@ -132,6 +184,16 @@ app.elapsedAt = (time) => { if (state.selected < 0) return time; let elapsed = 0
 app.activeCue = (time) => { const clip = app.activeClips().find((item) => time >= item.start && time < item.end); return clip?.captions.find((caption) => time >= caption.start && time < caption.end) || null; };
 app.visibleCues = () => state.selected < 0 ? state.model.cues : app.activeClips().flatMap((clip) => clip.captions);
 app.allCues = () => [...state.model.cues, ...state.model.options.flatMap((option) => option.clips.flatMap((clip) => clip.captions))];
+app.serializeCaptionStudio = () => {
+  const groups = state.model.kind === 'reels' ? state.model.options.map((option) => option.clips.flatMap((clip) => clip.captions)) : [state.model.cues];
+  const supplemental = (items) => items.map((cue) => ({ id: cue.id, text: cue.text, start: cue.start, end: cue.end, entire: cue.entire, marks: cue.marks.map((mark) => ({ ...mark })), position: { ...cue.position } }));
+  return {
+    style: { ...app.captionStyle },
+    options: Object.fromEntries(groups.map((cues, index) => [index, cues.map((cue) => (cue.marks || []).map((mark) => ({ ...mark })))])),
+    positions: Object.fromEntries(groups.map((cues, index) => [index, cues.map((cue) => cue.position ? { ...cue.position } : null)])),
+    supplemental: { source: supplemental(state.model.supplemental.source), options: Object.fromEntries(state.model.supplemental.options.map((items, index) => [index, supplemental(items)])) }
+  };
+};
 app.renderColoredText = (target, cue) => {
   target.replaceChildren();
   if (!cue?.text) return;
@@ -192,7 +254,7 @@ function remapMarks(cue, previous, next) {
   });
 }
 app.applyWordColor = (index, color) => {
-  const selection = state.selection; const cue = app.visibleCues()[index];
+  const selection = state.selection; const cue = app.visibleCaptions()[index];
   if (!cue || !selection || selection.index !== index || selection.start === selection.end) { app.setStatus('Select text in this caption first.', true); return; }
   const marks = [];
   (cue.marks || []).forEach((mark) => {
@@ -214,29 +276,37 @@ app.applyWordColor = (index, color) => {
 };
 app.updateUndo = () => { app.$('undo').disabled = !state.history.length; };
 app.clearHistory = () => { state.history = []; app.updateUndo(); };
-app.saveHistory = () => {
-  state.history.push({
-    texts: app.allCues().map((cue) => cue.text),
-    marks: app.allCues().map((cue) => (cue.marks || []).map((mark) => ({ ...mark }))),
+app.historySnapshot = () => ({
+    speech: app.allCues().map((cue) => ({ text: cue.text, marks: structuredClone(cue.marks || []), position: cue.position ? { ...cue.position } : null })),
+    supplemental: structuredClone(state.model.supplemental),
     style: { ...app.captionStyle },
+    applyPositionAll: state.applyPositionAll,
     activeCueIndex: state.activeCueIndex,
     sourceTime: state.sourceTime,
     selection: state.selection ? { ...state.selection } : null
   });
+app.pushHistory = (snapshot) => {
+  state.history.push(snapshot);
   if (state.history.length > 100) state.history.shift();
   app.updateUndo();
 };
+app.saveHistory = () => app.pushHistory(app.historySnapshot());
 app.undo = () => {
   const snapshot = state.history.pop();
   if (!snapshot) return;
   app.stop();
   app.allCues().forEach((cue, index) => {
-    if (snapshot.texts[index] === undefined) return;
-    cue.text = snapshot.texts[index];
-    cue.marks = (snapshot.marks[index] || []).map((mark) => ({ ...mark }));
+    if (!snapshot.speech[index]) return;
+    cue.text = snapshot.speech[index].text;
+    cue.marks = structuredClone(snapshot.speech[index].marks);
+    if (snapshot.speech[index].position) cue.position = { ...snapshot.speech[index].position };
+    else delete cue.position;
     if (cue.reference && state.model.kind === 'reels') cue.reference.text = cue.text;
   });
+  state.model.supplemental = structuredClone(snapshot.supplemental);
   app.captionStyle = { ...snapshot.style };
+  state.applyPositionAll = snapshot.applyPositionAll;
+  app.$('apply-all-position').checked = state.applyPositionAll;
   state.activeCueIndex = snapshot.activeCueIndex;
   state.sourceTime = snapshot.sourceTime;
   state.selection = snapshot.selection ? { ...snapshot.selection } : null;
@@ -254,34 +324,65 @@ app.renderOptions = () => {
   const root = app.$('options'); root.replaceChildren();
   const options = [{ title: 'Full source', duration: app.duration() }, ...state.model.options.map((option) => ({ title: option.title, duration: option.duration_seconds }))];
   root.hidden = options.length < 2;
-  options.forEach((option, index) => { const button = document.createElement('button'); button.type = 'button'; button.textContent = `${option.title} · ${app.formatClock(option.duration)}`; button.setAttribute('aria-pressed', String(state.selected === index - 1)); button.addEventListener('click', () => { if (state.exporting || state.selected === index - 1) return; state.selected = index - 1; state.selection = null; app.clearHistory(); app.update(); }); root.append(button); });
+  options.forEach((option, index) => { const button = document.createElement('button'); button.type = 'button'; button.textContent = `${option.title} · ${app.formatClock(option.duration)}`; button.setAttribute('aria-pressed', String(state.selected === index - 1)); button.addEventListener('click', () => { if (state.exporting || state.selected === index - 1) return; state.selected = index - 1; state.activeCueIndex = -1; state.applyPositionAll = false; app.$('apply-all-position').checked = false; state.selection = null; app.clearHistory(); app.update(); }); root.append(button); });
   app.$('option-count').textContent = state.model.options.length ? `${state.model.options.length} REEL${state.model.options.length > 1 ? 'S' : ''}` : 'SOURCE';
 };
-app.jumpToCue = (index, scroll = true) => { const cues = app.visibleCues(); const cue = cues[Math.max(0, Math.min(index, cues.length - 1))]; if (!cue) return; app.stop(); state.sourceTime = cue.start; if (state.videoURL) elements.video.currentTime = Math.min(cue.start, elements.video.duration || cue.start); state.lastActiveIndex = -1; app.setActiveCue(cues.indexOf(cue)); app.paint(); if (scroll) elements.editor.querySelector(`.cue[data-index="${cues.indexOf(cue)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); };
+app.jumpToCue = (index, scroll = true) => { const cues = app.visibleCaptions(); const cue = cues[Math.max(0, Math.min(index, cues.length - 1))]; if (!cue) return; app.stop(); const start = cue.supplemental ? app.sourceAt(app.captionStart(cue)) : cue.start; state.sourceTime = start; if (state.videoURL) elements.video.currentTime = Math.min(start, elements.video.duration || start); state.lastActiveIndex = -1; app.setActiveCue(cues.indexOf(cue)); app.paint(); if (scroll) elements.editor.querySelector(`.cue[data-index="${cues.indexOf(cue)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); };
 app.setActiveCue = (index) => {
   state.activeCueIndex = index;
   elements.editor.querySelectorAll('.cue.active').forEach((row) => row.classList.remove('active'));
   elements.editor.querySelector(`.cue[data-index="${index}"]`)?.classList.add('active');
+  app.renderPreview?.();
 };
-app.replayCue = (index) => { const cue = app.visibleCues()[index]; if (!cue) return; app.jumpToCue(index, false); state.replayEnd = cue.end; app.startPlayback(); };
+app.replayCue = (index) => { const cue = app.visibleCaptions()[index]; if (!cue) return; app.jumpToCue(index, false); state.replayEnd = app.captionEnd(cue); app.startPlayback(); };
+app.supplementalTimingControls = (cue) => {
+  const controls = document.createElement('div'); controls.className = 'cue-timing';
+  const duration = app.reelDuration();
+  const updateTime = (field, value) => {
+    const nextStart = field === 'start' ? value : cue.start;
+    const nextEnd = field === 'end' ? value : cue.end;
+    if (!Number.isFinite(value) || nextStart < 0 || nextEnd > duration || nextStart >= nextEnd) { state.selection = null; app.setStatus('Caption timing must stay within the reel, with End after Start.', true); app.renderEditor(); return; }
+    if (cue[field] === value) return;
+    app.saveHistory(); cue[field] = value; state.selection = null;
+    state.activeCueIndex = app.visibleCaptions().indexOf(cue);
+    app.renderEditor(); app.jumpToCue(state.activeCueIndex, false);
+    app.setStatus('Supplemental caption timing updated.');
+  };
+  for (const [field, name] of [['start','Start'],['end','End']]) {
+    const label = document.createElement('label'); label.textContent = name;
+    const input = document.createElement('input'); input.type = 'number'; input.min = '0'; input.max = String(duration); input.step = '.01'; input.value = (cue.entire ? (field === 'start' ? 0 : duration) : cue[field]).toFixed(2); input.disabled = cue.entire;
+    input.setAttribute('aria-label', `Supplemental caption ${name.toLowerCase()} in reel seconds`);
+    input.addEventListener('change', () => updateTime(field, input.valueAsNumber));
+    label.append(input); controls.append(label);
+  }
+  const length = document.createElement('span'); length.textContent = `Duration ${(cue.entire ? duration : cue.end - cue.start).toFixed(2)}s`; controls.append(length);
+  const entireLabel = document.createElement('label'); entireLabel.className = 'check';
+  const entire = document.createElement('input'); entire.type = 'checkbox'; entire.checked = cue.entire;
+  entire.addEventListener('change', () => { app.saveHistory(); cue.entire = entire.checked; state.selection = null; state.activeCueIndex = app.visibleCaptions().indexOf(cue); app.renderEditor(); app.jumpToCue(state.activeCueIndex, false); });
+  entireLabel.append(entire, document.createTextNode('Show for entire video')); controls.append(entireLabel);
+  return controls;
+};
 app.renderEditor = () => {
-  elements.editor.replaceChildren(); state.lastActiveIndex = -1; const cues = app.visibleCues();
+  elements.editor.replaceChildren(); state.lastActiveIndex = -1; const cues = app.visibleCaptions();
   app.$('cue-count').textContent = `${cues.length} caption${cues.length === 1 ? '' : 's'}`;
-  app.$('prev-cue').disabled = app.$('next-cue').disabled = app.$('reset').disabled = !cues.length;
+  app.$('prev-cue').disabled = app.$('next-cue').disabled = !cues.length;
+  app.$('reset').disabled = !app.visibleCues().length;
+  app.$('add-caption').disabled = app.reelDuration() <= 0;
   app.$('clear').disabled = state.model.kind === 'empty';
   app.$('list-empty').hidden = Boolean(cues.length);
-  if (!cues.length) { state.activeCueIndex = -1; return; }
+  if (!cues.length) { state.activeCueIndex = -1; app.paint(); return; }
   const fragment = document.createDocumentFragment();
   cues.forEach((cue, index) => {
-    const row = document.createElement('article'); row.className = 'cue'; row.dataset.index = index;
-    const stamp = document.createElement('button'); stamp.type = 'button'; stamp.className = 'cue-time'; stamp.textContent = app.formatClock(cue.start);
-    stamp.setAttribute('aria-label', `Jump to caption ${index + 1} at ${app.formatTime(cue.start)}`);
+    const row = document.createElement('article'); row.className = cue.supplemental ? 'cue supplemental' : 'cue'; row.dataset.index = index;
+    row.addEventListener('click', (event) => { if (event.target.closest('button,input,.text-box')) return; app.jumpToCue(index, false); });
+    const stamp = document.createElement('button'); stamp.type = 'button'; stamp.className = 'cue-time'; stamp.textContent = app.formatClock(app.captionStart(cue));
+    stamp.setAttribute('aria-label', `Jump to caption ${index + 1} at ${app.formatTime(app.captionStart(cue))}`);
     stamp.addEventListener('click', () => app.jumpToCue(index));
     const body = document.createElement('div');
     const box = document.createElement('div'); box.className = 'text-box'; box.contentEditable = 'plaintext-only'; box.spellcheck = false; app.renderColoredText(box, cue);
     box.setAttribute('role', 'textbox'); box.setAttribute('aria-multiline', 'true'); box.setAttribute('aria-label', `Caption ${index + 1}`);
     let typingSnapshot = false;
-    box.addEventListener('focus', () => { typingSnapshot = false; app.setActiveCue(index); if (!state.playing && Math.abs(state.sourceTime - cue.start) > .05) app.jumpToCue(index, false); });
+    box.addEventListener('focus', () => { typingSnapshot = false; app.setActiveCue(index); const elapsed = app.elapsedAt(state.sourceTime); if (elapsed < app.captionStart(cue) || elapsed >= app.captionEnd(cue)) app.jumpToCue(index, false); });
     box.addEventListener('blur', () => { typingSnapshot = false; app.renderColoredText(box, cue); });
     box.addEventListener('beforeinput', () => { if (!typingSnapshot) { app.saveHistory(); typingSnapshot = true; } });
     box.addEventListener('input', () => { if (!typingSnapshot) { app.saveHistory(); typingSnapshot = true; } const previous = cue.text; const next = box.innerText.replace(/\r/g, ''); remapMarks(cue, previous, next); cue.text = next; app.paint(); });
@@ -299,8 +400,21 @@ app.renderEditor = () => {
     const replay = document.createElement('button'); replay.type = 'button'; replay.className = 'link'; replay.textContent = '▶ Replay caption';
     replay.addEventListener('click', () => app.replayCue(index));
     const span = document.createElement('span'); span.className = 'cue-hint'; span.textContent = 'Select text, then use a color · Ctrl+Shift+0 resets';
-    const time = document.createElement('span'); time.className = 'cue-hint'; time.textContent = `${app.formatTime(cue.start)} – ${app.formatTime(cue.end)}`;
-    bottom.append(replay, time); tools.append(palette, span, bottom); body.append(box, tools); row.append(stamp, body); fragment.append(row);
+    const time = document.createElement('span'); time.className = 'cue-hint'; time.textContent = `${app.formatTime(app.captionStart(cue))} – ${app.formatTime(app.captionEnd(cue))}`;
+    bottom.append(replay, time); tools.append(palette, span);
+    if (cue.supplemental) tools.append(app.supplementalTimingControls(cue));
+    const positionTools = document.createElement('div'); positionTools.className = 'cue-position-tools';
+    const resetPosition = document.createElement('button'); resetPosition.type = 'button'; resetPosition.className = 'link'; resetPosition.textContent = 'Reset position';
+    const defaultPosition = app.defaultCaptionPosition(cue);
+    resetPosition.disabled = cue.supplemental ? cue.position.x === defaultPosition.x && cue.position.y === defaultPosition.y : !cue.position;
+    resetPosition.addEventListener('click', () => { if (resetPosition.disabled) return; app.saveHistory(); if (cue.supplemental) cue.position = app.defaultCaptionPosition(cue); else delete cue.position; app.renderEditor(); app.setStatus('Caption position reset.'); });
+    positionTools.append(resetPosition);
+    if (cue.supplemental) {
+      const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'link'; remove.textContent = 'Delete caption';
+      remove.addEventListener('click', () => { app.saveHistory(); const items = app.currentSupplemental(); items.splice(items.indexOf(cue), 1); const next = app.visibleCaptions(); state.activeCueIndex = Math.min(index, next.length - 1); state.selection = null; app.renderEditor(); if (next.length) app.jumpToCue(state.activeCueIndex, false); app.setStatus('Supplemental caption deleted.'); });
+      positionTools.append(remove);
+    }
+    tools.append(positionTools, bottom); body.append(box, tools); row.append(stamp, body); fragment.append(row);
   });
   elements.editor.append(fragment); app.setActiveCue(state.activeCueIndex); app.paint();
 };
@@ -319,4 +433,4 @@ app.renderSequence = () => {
     root.append(button);
   });
 };
-app.loadModel = (next) => { app.stop(); state.model = next; state.selected = -1; if (next.captionStyle) app.captionStyle = { ...next.captionStyle }; const cues = app.allCues(); cues.forEach((cue) => { cue.marks ||= []; }); state.originalTexts = cues.map((cue) => cue.text); state.originalMarks = cues.map((cue) => cue.marks.map((mark) => ({ ...mark }))); state.selection = null; app.clearHistory(); app.updateStylePreview(); app.update(); app.setStatus(next.kind === 'reels' ? `Loaded ${next.options.length} reel option${next.options.length === 1 ? '' : 's'}. Select a cut and export it with your video.` : 'Captions loaded. Add a video to preview and export.'); };
+app.loadModel = (next) => { app.stop(); state.model = next; state.model.supplemental ||= app.emptySupplemental(next.options.length); state.selected = -1; state.activeCueIndex = -1; state.applyPositionAll = false; app.$('apply-all-position').checked = false; if (next.captionStyle) app.captionStyle = { ...next.captionStyle }; const cues = app.allCues(); cues.forEach((cue) => { cue.marks ||= []; }); state.originalTexts = cues.map((cue) => cue.text); state.originalMarks = cues.map((cue) => cue.marks.map((mark) => ({ ...mark }))); state.selection = null; app.clearHistory(); app.updateStylePreview(); app.update(); app.setStatus(next.kind === 'reels' ? `Loaded ${next.options.length} reel option${next.options.length === 1 ? '' : 's'}. Select a cut and export it with your video.` : 'Captions loaded. Add a video to preview and export.'); };
